@@ -1,0 +1,28 @@
+# ------------------------------------------------------------------ secrets
+.env
+*.env
+!.env.example
+.aegis_bootstrap_key
+*.db
+*.sqlite
+*.sqlite3
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+dist/
+build/
+.venv/
+node_modules/
+.DS_Store
+*.log
+
+# generated runtime state
+data/
+
+# test artifacts
+cov*.txt
+pytest_out.txt
+pytest_err.txt

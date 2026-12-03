@@ -1,0 +1,9 @@
+[run]
+concurrency = thread,greenlet
+source = app
+
+[report]
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:
+    raise NotImplementedError

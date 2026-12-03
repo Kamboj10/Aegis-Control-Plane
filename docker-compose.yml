@@ -1,0 +1,115 @@
+# =============================================================================
+# Aegis-CP — production-grade docker compose stack
+#
+#   docker compose up --build
+#
+# Services:
+#   backend   FastAPI + SQLAlchemy async, OpenAI-compatible gateway  :8000
+#   frontend  nginx + built Mission Control SPA, proxies API         :8080
+#   ollama    (optional profile) native local inference daemon        :11434
+#
+# Secrets are read from environment; a .env at this directory root is honored.
+# NEVER bake real keys into images or commit .env.
+# =============================================================================
+
+name: aegis-control-plane
+
+services:
+  # --------------------------------------------------------------- backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: aegis-cp-backend:1.0.0
+    container_name: aegis-backend
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      # REQUIRED: long random string. `docker compose` fails fast if unset.
+      SECRET_KEY: ${SECRET_KEY:?SECRET_KEY must be set (long random string)}
+      ADMIN_BOOTSTRAP_KEY: ${ADMIN_BOOTSTRAP_KEY:-}
+      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:////app/data/aegis.db}
+      BOOTSTRAP_KEY_FILE: /app/data/.aegis_bootstrap_key
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173,http://127.0.0.1:8080}
+      # local-first Ollama. Use http://ollama:11434 with `--profile ollama`,
+      # or point at a host daemon: http://host.docker.internal:11434
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      OLLAMA_DEFAULT_MODEL: ${OLLAMA_DEFAULT_MODEL:-llama3.1}
+      OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-180}
+      # optional cloud; blank key => 100% local fallback
+      CLOUD_BASE_URL: ${CLOUD_BASE_URL:-https://api.openai.com/v1}
+      CLOUD_API_KEY: ${CLOUD_API_KEY:-}
+      CLOUD_DEFAULT_MODEL: ${CLOUD_DEFAULT_MODEL:-gpt-4o-mini}
+      DEFAULT_RPM_LIMIT: ${DEFAULT_RPM_LIMIT:-60}
+      DEFAULT_DAILY_BUDGET_USD: ${DEFAULT_DAILY_BUDGET_USD:-5.0}
+      INJECTION_ACTION: ${INJECTION_ACTION:-block}
+      PII_ACTION: ${PII_ACTION:-redact}
+      HITL_TICKET_TTL_MINUTES: ${HITL_TICKET_TTL_MINUTES:-30}
+      REGISTRY_SYNC_ON_STARTUP: ${REGISTRY_SYNC_ON_STARTUP:-true}
+      REGISTRY_SYNC_INTERVAL_MINUTES: ${REGISTRY_SYNC_INTERVAL_MINUTES:-30}
+    volumes:
+      - aegis-data:/app/data
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status==200 else 1)"]
+      interval: 15s
+      timeout: 4s
+      start_period: 10s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - aegis
+
+  # --------------------------------------------------------------- frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: aegis-cp-frontend:1.0.0
+    container_name: aegis-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 4s
+      start_period: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - aegis
+
+  # --------------------------------------------- optional bundled Ollama
+  # docker compose --profile ollama up --build
+  ollama:
+    profiles: ["ollama"]
+    image: ollama/ollama:latest
+    container_name: aegis-ollama
+    restart: unless-stopped
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    # after `up`, pull a model: docker exec -it aegis-ollama ollama pull llama3.1
+    networks:
+      - aegis
+
+volumes:
+  aegis-data:
+  ollama-models:
+
+networks:
+  aegis:
+    driver: bridge
