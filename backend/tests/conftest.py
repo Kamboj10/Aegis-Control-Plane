@@ -28,6 +28,7 @@ os.environ.update(
         "OLLAMA_BASE_URL": "http://127.0.0.1:59999",
         "CLOUD_API_KEY": "test-cloud-master-key",
         "CLOUD_BASE_URL": "http://127.0.0.1:59998/v1",
+        "CLOUD_DEFAULT_MODEL": "gpt-4o-mini",
         "LOG_LEVEL": "WARNING",
     }
 )
@@ -270,3 +271,4 @@ def create_tenant(client: TestClient, name: str | None = None, **overrides) -> t
 
 def auth(key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
+

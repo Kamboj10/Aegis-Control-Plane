@@ -23,6 +23,22 @@ class ProviderState:
     model_count: int = 0
 
 
+async def _count_local_models(ollama: OllamaClient, timeout: float) -> int:
+    try:
+        return len(await ollama.list_models(timeout=timeout))
+    except Exception:
+        return 0
+
+
+async def _count_cloud_models(cloud: CloudClient, timeout: float) -> int:
+    if not cloud.enabled:
+        return 0
+    try:
+        return len(await cloud.list_models(timeout=timeout))
+    except Exception:
+        return 0
+
+
 @dataclass
 class ProviderHealthMonitor:
     ttl_seconds: float = 15.0
@@ -54,15 +70,22 @@ class ProviderHealthMonitor:
 
     async def _refresh(self, ollama: OllamaClient, cloud: CloudClient) -> None:
         cfg = get_settings()
+        timeout = cfg.provider_health_timeout_seconds
         local_result, cloud_result = await asyncio.gather(
-            ollama.health(timeout=cfg.provider_health_timeout_seconds),
-            cloud.health(timeout=cfg.provider_health_timeout_seconds),
+            ollama.health(timeout=timeout),
+            cloud.health(timeout=timeout),
             return_exceptions=True,
+        )
+        local_count, cloud_count = await asyncio.gather(
+            _count_local_models(ollama, timeout),
+            _count_cloud_models(cloud, timeout),
         )
         now = time.monotonic()
 
         if isinstance(local_result, BaseException):
-            self.local = ProviderState("local", True, False, f"error: {type(local_result).__name__}", None, now)
+            self.local = ProviderState(
+                "local", True, False, f"error: {type(local_result).__name__}", None, now, local_count
+            )
         else:
             self.local = ProviderState(
                 name="local",
@@ -71,10 +94,13 @@ class ProviderHealthMonitor:
                 detail=str(local_result.get("detail") or ""),
                 latency_ms=local_result.get("latency_ms"),
                 checked_at=now,
+                model_count=local_count,
             )
 
         if isinstance(cloud_result, BaseException):
-            self.cloud = ProviderState("cloud", cloud.enabled, False, f"error: {type(cloud_result).__name__}", None, now)
+            self.cloud = ProviderState(
+                "cloud", cloud.enabled, False, f"error: {type(cloud_result).__name__}", None, now, cloud_count
+            )
         else:
             self.cloud = ProviderState(
                 name="cloud",
@@ -83,6 +109,7 @@ class ProviderHealthMonitor:
                 detail=str(cloud_result.get("detail") or ""),
                 latency_ms=cloud_result.get("latency_ms"),
                 checked_at=now,
+                model_count=cloud_count,
             )
 
     @property

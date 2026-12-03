@@ -27,6 +27,7 @@ from app.admin_agent.tools import (
     validate_arguments,
 )
 from app.config import get_settings
+from app.database import utcnow
 from app.errors import ProviderError
 from app.models import KnowledgeEntry, TenantKey
 from app.registry.sync import knowledge_as_prompt
@@ -212,27 +213,145 @@ def heuristic_plan(message: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 # --------------------------------------------------------------------- LLM I/O
+def _request_text(user_prompt: str) -> str:
+    """Extract only the operator request, excluding installation context/knowledge."""
+    marker = '\nREQUEST\n'
+    if marker in user_prompt:
+        return user_prompt.rsplit(marker, 1)[1]
+    if user_prompt.startswith('REQUEST\n'):
+        return user_prompt.split('REQUEST\n', 1)[1]
+    return user_prompt
+
+
+def okf_needs_cloud(user_prompt: str) -> bool:
+    """OKF (oracle/knowledge fallback) gate.
+
+    Read the input prompt and guess first whether it can be answered without
+    cloud. If it needs *latest* info / external knowledge / unknown facts,
+    return True so the cloud model is used for up-to-date answers. Returns
+    False for prompts answerable locally (admin actions, known concepts,
+    registry/system queries, general stable knowledge).
+    """
+    text = (user_prompt or '').lower()
+    if not text.strip():
+        return False
+    needs_latest = [
+        "latest", "current", "today", "now", "recent", "news", "as of",
+        "in 2024", "in 2025", "in 2026", "2024", "2025", "2026",
+        "who is", "whos", "prime minister", "pm of", "president",
+        "minister", "election", "elected", "appointed", "stock", "price",
+        "weather", "version", "release", "changelog", "announce",
+        "live", "real-time", "realtime", "happened", "this week",
+        "this month", "this year", "not publicly available", "unknown",
+        "current time", "what time", "time is it", "today's date", "todays date",
+        "current date", "what day", "real time", "real-time", "right now",
+        "not sure", "cannot tell", "cant tell", "dont know",
+    ]
+    if any(k in text for k in needs_latest):
+        return True
+    local_answerable = [
+        "system status", "list model", "list polic", "list tenant",
+        "list key", "registry", "audit log", "recent blocked", "hitl",
+        "how does", "what is", "explain", "help", "which tool", "approve",
+        "reject", "rotate", "create key", "revoke", "policy", "budget",
+        "spend", "usage", "show", "list", "status", "policies", "routing", "edit", "edit this", "local work",
+    ]
+    if any(k in text for k in local_answerable):
+        return False
+    return True
+
+
+def _is_admin_request(text: str) -> bool:
+    """True if the prompt wants an admin/tool action, not a knowledge answer."""
+    t = (text or '').lower()
+    admin_keys = [
+        "approve", "reject", "rotate", "create", "revoke", "delete", "update",
+        "set", "add", "remove", "draft", "ticket", "hitl", "trigger", "sync",
+        "purge", "list", "show", "status", "system status", "registry",
+        "policies", "routing", "tenant", "key", "budget", "audit", "model",
+        "policy", "approve", "reject", "note", "edit",
+    ]
+    return any(k in t for k in admin_keys)
+
+
+async def _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollama):
+    """Answer a knowledge/realtime question directly (no admin tool JSON).
+
+    Returns JSON {reply, plan: []} so callers can uniformly _parse_plan.
+    """
+    request = _request_text(user_prompt)
+    errors: list[str] = []
+    for provider in ordered:
+        if provider == 'local' and ollama is None:
+            continue
+        if provider == 'cloud' and (cloud is None or not getattr(cloud, 'enabled', False)):
+            continue
+        client = ollama if provider == 'local' else cloud
+        model = settings.ollama_default_model if provider == 'local' else settings.cloud_default_model
+        payload = {
+            'model': model,
+            'messages': [
+                {'role': 'system', 'content': 'You are a helpful assistant. Answer concisely and accurately. If you are not sure, say so. Do not claim to use tools you do not have. Current UTC time (now): ' + utcnow().replace(microsecond=0).isoformat() + 'Z'},
+                {'role': 'user', 'content': request},
+            ],
+            'temperature': 0.2,
+            'max_tokens': 700,
+        }
+        try:
+            raw = await client.chat(payload)
+            text, _, _ = extract_chat_text(provider, raw)
+            if text.strip():
+                return json.dumps({'reply': text.strip(), 'plan': []}), provider, model
+            errors.append(provider + ': empty completion')
+        except ProviderError as exc:
+            errors.append(provider + ': ' + exc.message)
+        except Exception as exc:
+            errors.append(provider + ': ' + type(exc).__name__)
+    raise CopilotError('No inference provider is available. ' + ('; '.join(errors[:3]) if errors else 'Configure Ollama or a cloud key.'))
+
+
 async def _ask_llm(
     app_state: Any,
     system_prompt: str,
     user_prompt: str,
 ) -> tuple[str, str, str]:
-    """Ask local Ollama first, then the cloud provider. Returns (text, provider, model)."""
+    """Prefer a configured cloud provider for speed/correctness, else local.
+
+    If a cloud provider (e.g. Groq) is enabled and healthy it is tried first;
+    local Ollama is always the fallback. Returns (text, provider, model).
+    """
     settings = get_settings()
     health = getattr(app_state, "health", None)
     ollama = getattr(app_state, "ollama", None)
     cloud = getattr(app_state, "cloud", None)
 
-    candidates: list[str] = []
     if health is not None:
         await health.ensure_fresh(ollama, cloud)
-        if health.local_healthy:
-            candidates.append("local")
-        if health.cloud_healthy:
-            candidates.append("cloud")
-        candidates.extend(item for item in ("local", "cloud") if item not in candidates)
+
+    cloud_enabled = cloud is not None and getattr(cloud, "enabled", False)
+    local_healthy = health.local_healthy if health is not None else ollama is not None
+    cloud_healthy = (health.cloud_healthy if health is not None else True) and cloud_enabled
+
+    # Cloud-first when available (stronger + faster than a tiny local model);
+    # always keep local as a fallback.
+    needs_cloud = okf_needs_cloud(_request_text(user_prompt))
+    if cloud_healthy:
+        ordered = ["cloud", "local"] if needs_cloud else ["local", "cloud"]
     else:
-        candidates = ["local", "cloud"]
+        ordered = ["local", "cloud"]
+    candidates: list[str] = []
+    for item in ordered + ["cloud", "local"]:
+        if item in candidates:
+            continue
+        if item == "local" and not local_healthy and ollama is None:
+            continue
+        if item == "cloud" and not cloud_enabled:
+            continue
+        candidates.append(item)
+    if not candidates:
+        candidates = ["local"]
+    if not _is_admin_request(_request_text(user_prompt)):
+        return await _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollama)
 
     errors: list[str] = []
     for provider in candidates:
@@ -250,7 +369,7 @@ async def _ask_llm(
             "max_tokens": 700,
             "response_format": {"type": "json_object"},
         }
-        for attempt in range(2):
+        for attempt in range(1):
             try:
                 client = ollama if provider == "local" else cloud
                 raw = await client.chat(payload)
@@ -457,3 +576,4 @@ class CopilotService:
             results.append(result)
 
         return results, tickets
+

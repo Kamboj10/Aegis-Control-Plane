@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
-import type { CopilotResponse, Ticket, ToolInfo, ToolResult } from "../lib/types";
+import type { Ticket, ToolInfo, ToolResult } from "../lib/types";
+import { copilotStore, type ChatTurn } from "../lib/copilotStore";
 import { fmtMs, prettyJson } from "../lib/format";
 import { Badge, riskTone, statusTone } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -9,13 +10,6 @@ import { Panel, PanelHead } from "../components/Panel";
 import { Icon } from "../components/icons";
 import { useToast } from "../components/Toast";
 
-interface ChatTurn {
-  id: number;
-  role: "user" | "assistant";
-  content: string;
-  response?: CopilotResponse;
-  at: number;
-}
 
 const SUGGESTIONS = [
   "Give me a system status summary",
@@ -39,13 +33,12 @@ const STATUS_TONE: Record<ToolResult["status"], "success" | "danger" | "warning"
 export default function CopilotPage() {
   const { push } = useToast();
   const navigate = useNavigate();
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
+  // Chat state lives in a global store so switching tabs does NOT cancel in-flight chats.
+  const { turns, sending, input } = useSyncExternalStore(copilotStore.subscribe, copilotStore.getState);
+  const setInput = copilotStore.setInput;
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const idRef = useRef(0);
 
   useEffect(() => {
     api.copilotTools().then(setTools).catch(() => setTools([]));
@@ -57,41 +50,7 @@ export default function CopilotPage() {
 
   const pendingCount = useMemo(() => turns.reduce((count, turn) => count + (turn.response?.tickets.length ?? 0), 0), [turns]);
 
-  const send = useCallback(async (message: string) => {
-    const trimmed = message.trim();
-    if (!trimmed || sending) return;
-    setSending(true);
-    idRef.current += 1;
-    const userTurn: ChatTurn = { id: idRef.current, role: "user", content: trimmed, at: Date.now() };
-    const history = [...turns, userTurn].slice(-8).map((turn) => ({ role: turn.role, content: turn.content }));
-    setTurns((current) => [...current, userTurn]);
-    setInput("");
-    try {
-      const response = await api.copilotChat(trimmed, { transcript: history });
-      idRef.current += 1;
-      setTurns((current) => [
-        ...current,
-        { id: idRef.current, role: "assistant", content: response.reply, response, at: Date.now() },
-      ]);
-      if (response.tickets.length > 0) {
-        push({
-          tone: "warning",
-          title: "Approval required",
-          message: `${response.tickets.length} HITL ticket(s) created. Review in Approvals.`,
-        });
-      }
-    } catch (err) {
-      idRef.current += 1;
-      const message2 = err instanceof Error ? err.message : "Copilot request failed";
-      setTurns((current) => [
-        ...current,
-        { id: idRef.current, role: "assistant", content: `⚠ ${message2}`, at: Date.now() },
-      ]);
-      push({ tone: "error", title: "Copilot error", message: message2 });
-    } finally {
-      setSending(false);
-    }
-  }, [sending, turns, push]);
+  const send = (message: string) => void copilotStore.send(message, push);
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -115,7 +74,7 @@ export default function CopilotPage() {
                 </Button>
               )}
               {turns.length > 0 && (
-                <Button size="sm" variant="quiet" onClick={() => setTurns([])}>Clear</Button>
+                <Button size="sm" variant="quiet" onClick={() => copilotStore.clear()}>Clear</Button>
               )}
             </>
           }
@@ -310,3 +269,6 @@ function TicketCard({ ticket }: { ticket: Ticket }) {
     </div>
   );
 }
+
+
+
