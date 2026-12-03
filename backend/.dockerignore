@@ -1,0 +1,17 @@
+# backend build context hygiene: never bake secrets/state into the image
+.env
+*.env
+!.env.example
+.aegis_bootstrap_key
+*.db
+*.sqlite
+*.sqlite3
+*.log
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+.git
+.DS_Store
