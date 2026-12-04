@@ -143,6 +143,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.hardware = HardwareMonitor(history_points=settings.telemetry_history_points)
     app.state.registry_sync = ModelRegistrySync(app.state.ollama, app.state.cloud, app.state.health)
     app.state.last_sync_result = None
+    app.state.copilot_memory = {}
 
     async with AsyncSessionLocal() as session:
         bootstrap_key = await ensure_bootstrap_admin(session)

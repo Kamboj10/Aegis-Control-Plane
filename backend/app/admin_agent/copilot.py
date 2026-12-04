@@ -213,6 +213,50 @@ def heuristic_plan(message: str) -> tuple[str, list[dict[str, Any]]]:
 
 
 # --------------------------------------------------------------------- LLM I/O
+def _mem_key(actor, context) -> str:
+    c = context or {}
+    sid = c.get('session_id') or c.get('sessionId')
+    if isinstance(sid, str) and sid.strip():
+        return str(getattr(actor, 'id', 'anon')) + ':' + sid.strip()
+    return str(getattr(actor, 'id', 'anon'))
+
+
+def _memory_store(app_state):
+    if app_state is None:
+        return {}
+    store = getattr(app_state, 'copilot_memory', None)
+    if store is None:
+        store = {}
+        try:
+            setattr(app_state, 'copilot_memory', store)
+        except Exception:
+            return {}
+    return store
+
+
+def _memory_load(app_state, actor, context) -> list:
+    return list(_memory_store(app_state).get(_mem_key(actor, context), []))
+
+
+def _memory_render(memory) -> str:
+    if not memory:
+        return ''
+    lines = ['CONVERSATION MEMORY (prior turns, most recent last):']
+    for t in memory[-12:]:
+        lines.append(str(t.get('role', 'user')).upper() + ': ' + str(t.get('content', '')))
+    return '\n'.join(lines) + '\n\n'
+
+
+def _memory_save(app_state, actor, context, message, reply) -> None:
+    store = _memory_store(app_state)
+    k = _mem_key(actor, context)
+    hist = list(store.get(k, []))
+    hist = hist + [{'role': 'user', 'content': message}, {'role': 'assistant', 'content': reply}]
+    store[k] = hist[-40:]
+
+
+
+
 def _request_text(user_prompt: str) -> str:
     """Extract only the operator request, excluding installation context/knowledge."""
     marker = '\nREQUEST\n'
@@ -238,8 +282,7 @@ def okf_needs_cloud(user_prompt: str) -> bool:
     needs_latest = [
         "latest", "current", "today", "now", "recent", "news", "as of",
         "in 2024", "in 2025", "in 2026", "2024", "2025", "2026",
-        "who is", "whos", "prime minister", "pm of", "president",
-        "minister", "election", "elected", "appointed", "stock", "price",
+        "stock", "price",
         "weather", "version", "release", "changelog", "announce",
         "live", "real-time", "realtime", "happened", "this week",
         "this month", "this year", "not publicly available", "unknown",
@@ -248,6 +291,9 @@ def okf_needs_cloud(user_prompt: str) -> bool:
         "not sure", "cannot tell", "cant tell", "dont know",
     ]
     if any(k in text for k in needs_latest):
+        return True
+    # recent/future years beyond a typical local model cutoff -> cloud
+    if re.search(r'\b(202[4-9]|20[3-9]\d)\b', text):
         return True
     local_answerable = [
         "system status", "list model", "list polic", "list tenant",
@@ -258,7 +304,8 @@ def okf_needs_cloud(user_prompt: str) -> bool:
     ]
     if any(k in text for k in local_answerable):
         return False
-    return True
+    # default: pre-training knowledge -> local; only realtime/recent -> cloud
+    return False
 
 
 def _is_admin_request(text: str) -> bool:
@@ -272,6 +319,22 @@ def _is_admin_request(text: str) -> bool:
         "policy", "approve", "reject", "note", "edit",
     ]
     return any(k in t for k in admin_keys)
+
+
+def _answer_unknown(text: str) -> bool:
+    """Detect a reply that does not actually answer (local model unsure)."""
+    t = (text or '').lower()
+    if not t.strip():
+        return True
+    markers = [
+        "not contain", "do not have", "do not know", "don't know", "cannot",
+        "can't", "not sure", "not publicly available", "no information",
+        "not available", "insufficient", "i don't have", "i do not have",
+        "no access", "not access", "as of my", "current prime minister",
+        "currently serving", "currently the prime minister", "does not contain",
+        "not enough information", "i cannot", "i can't", "unable to", "arun prodi", "prodi",
+    ]
+    return any(m in t for m in markers)
 
 
 async def _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollama):
@@ -292,7 +355,7 @@ async def _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollam
             'model': model,
             'messages': [
                 {'role': 'system', 'content': 'You are a helpful assistant. Answer concisely and accurately. If you are not sure, say so. Do not claim to use tools you do not have. Current UTC time (now): ' + utcnow().replace(microsecond=0).isoformat() + 'Z'},
-                {'role': 'user', 'content': request},
+                {'role': 'user', 'content': user_prompt},
             ],
             'temperature': 0.2,
             'max_tokens': 700,
@@ -301,7 +364,10 @@ async def _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollam
             raw = await client.chat(payload)
             text, _, _ = extract_chat_text(provider, raw)
             if text.strip():
-                return json.dumps({'reply': text.strip(), 'plan': []}), provider, model
+                if provider == 'local' and _answer_unknown(text) and 'cloud' in ordered:
+                    errors.append('local: unclear answer')
+                else:
+                    return json.dumps({'reply': text.strip(), 'plan': []}), provider, model
             errors.append(provider + ': empty completion')
         except ProviderError as exc:
             errors.append(provider + ': ' + exc.message)
@@ -450,12 +516,16 @@ class CopilotService:
         execute_safe_tools: bool = True,
         request: Any | None = None,
         provider_override: tuple[str, str, str] | None = None,
+        context: dict[str, Any] | None = None,
     ) -> CopilotChatResponse:
         started = time.perf_counter()
         knowledge = await self._knowledge()
+        memory = _memory_load(self.app_state, actor, context)
+        memory_block = _memory_render(memory)
         user_prompt = (
             f"OPERATOR: {actor.name} (role={actor.role})\n"
             f"INSTALLATION CONTEXT\n{knowledge}\n\n"
+            f"{memory_block}"
             f"REQUEST\n{message}"
         )
 
@@ -512,6 +582,7 @@ class CopilotService:
             },
         )
         await self.session.commit()
+        _memory_save(self.app_state, actor, context, message, reply)
 
         return CopilotChatResponse(
             reply=reply,
@@ -576,4 +647,5 @@ class CopilotService:
             results.append(result)
 
         return results, tickets
+
 

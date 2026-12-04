@@ -19,6 +19,7 @@ type Push = (t: { tone?: "info" | "success" | "warning" | "error"; title: string
 
 let state: CopilotState = { turns: [], sending: false, input: "" };
 let counter = 0;
+const SESSION_ID = `copilot-${(globalThis.crypto?.randomUUID?.() ?? Date.now().toString())}`;
 const listeners = new Set<() => void>();
 
 function emit() { listeners.forEach((l) => l()); }
@@ -38,7 +39,7 @@ export const copilotStore = {
     // Mark sending first; never block on component mounted state. Safe across tab switches.
     set({ sending: true, input: "", turns: [...state.turns, userTurn] });
     try {
-      const response = await api.copilotChat(trimmed, { transcript: history });
+      const response = await api.copilotChat(trimmed, { transcript: history, session_id: SESSION_ID });
       const assistant: ChatTurn = { id: ++counter, role: "assistant", content: response.reply, response, at: Date.now() };
       set({ sending: false, turns: [...state.turns, assistant] });
       if (response.tickets.length > 0) {

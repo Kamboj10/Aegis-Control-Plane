@@ -34,6 +34,7 @@ async def chat(
             message=payload.message,
             execute_safe_tools=payload.execute_safe_tools,
             request=request,
+            context=payload.context,
         )
     except CopilotError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
