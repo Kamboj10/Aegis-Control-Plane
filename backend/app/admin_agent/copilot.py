@@ -257,6 +257,29 @@ def _memory_save(app_state, actor, context, message, reply) -> None:
 
 
 
+def _attachments_render(context) -> str:
+    """Render attached files/notes/links appended to the request."""
+    if not context:
+        return ''
+    atts = context.get('attachments') or context.get('files') or []
+    if not isinstance(atts, list) or not atts:
+        return ''
+    out = []
+    for a in atts[:20]:
+        if isinstance(a, str):
+            out.append('- ' + a)
+        elif isinstance(a, dict):
+            name = str(a.get('name') or a.get('filename') or a.get('title') or 'attachment')
+            kind = str(a.get('type') or a.get('kind') or a.get('mime') or '')
+            content = a.get('content') or a.get('text') or a.get('url') or a.get('data') or ''
+            snippet = str(content)[:4000]
+            header = '- ' + name + (' [' + kind + ']' if kind else '')
+            out.append(header + (': ' + snippet if snippet else ''))
+    if not out:
+        return ''
+    return '\n\nATTACHMENTS\n' + '\n'.join(out)
+
+
 def _request_text(user_prompt: str) -> str:
     """Extract only the operator request, excluding installation context/knowledge."""
     marker = '\nREQUEST\n'
@@ -526,7 +549,7 @@ class CopilotService:
             f"OPERATOR: {actor.name} (role={actor.role})\n"
             f"INSTALLATION CONTEXT\n{knowledge}\n\n"
             f"{memory_block}"
-            f"REQUEST\n{message}"
+            f"REQUEST\n{message}{_attachments_render(context)}"
         )
 
         used_llm = False

@@ -1,6 +1,8 @@
 import { api } from "./api";
 import type { CopilotResponse } from "./types";
 
+export interface CopilotAttachment { name: string; kind?: string; content?: string; url?: string; mime?: string; }
+
 export interface ChatTurn {
   id: number;
   role: "user" | "assistant";
@@ -31,15 +33,15 @@ export const copilotStore = {
   setInput(input: string) { set({ input }); },
   clear() { set({ turns: [], sending: false, input: "" }); },
 
-  async send(message: string, push?: Push) {
+  async send(message: string, push?: Push, attachments: CopilotAttachment[] = []) {
     const trimmed = message.trim();
-    if (!trimmed || state.sending) return;
+    if ((!trimmed && attachments.length === 0) || state.sending) return;
     const userTurn: ChatTurn = { id: ++counter, role: "user", content: trimmed, at: Date.now() };
     const history = [...state.turns, userTurn].slice(-8).map((t) => ({ role: t.role, content: t.content }));
     // Mark sending first; never block on component mounted state. Safe across tab switches.
     set({ sending: true, input: "", turns: [...state.turns, userTurn] });
     try {
-      const response = await api.copilotChat(trimmed, { transcript: history, session_id: SESSION_ID });
+      const response = await api.copilotChat(trimmed || 'See attached.', { transcript: history, session_id: SESSION_ID, attachments });
       const assistant: ChatTurn = { id: ++counter, role: "assistant", content: response.reply, response, at: Date.now() };
       set({ sending: false, turns: [...state.turns, assistant] });
       if (response.tickets.length > 0) {

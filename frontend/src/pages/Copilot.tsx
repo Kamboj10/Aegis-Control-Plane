@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type Keyboa
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import type { Ticket, ToolInfo, ToolResult } from "../lib/types";
-import { copilotStore, type ChatTurn } from "../lib/copilotStore";
+import { copilotStore, type ChatTurn, type CopilotAttachment } from "../lib/copilotStore";
 import { fmtMs, prettyJson } from "../lib/format";
 import { Badge, riskTone, statusTone } from "../components/Badge";
 import { Button } from "../components/Button";
@@ -39,6 +39,8 @@ export default function CopilotPage() {
   const [tools, setTools] = useState<ToolInfo[]>([]);
   const [toolsOpen, setToolsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [attachments, setAttachments] = useState<CopilotAttachment[]>([]);
 
   useEffect(() => {
     api.copilotTools().then(setTools).catch(() => setTools([]));
@@ -50,9 +52,21 @@ export default function CopilotPage() {
 
   const pendingCount = useMemo(() => turns.reduce((count, turn) => count + (turn.response?.tickets.length ?? 0), 0), [turns]);
 
-  const send = (message: string) => void copilotStore.send(message, push);
+  const send = (message: string) => { void copilotStore.send(message, push, attachments); setAttachments([]); };
 
-  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+  async function onFiles(list: FileList | null) {
+  if (!list || list.length === 0) return;
+  const read = async (f: File): Promise<CopilotAttachment> => {
+    let content = '';
+    try { content = await f.text(); } catch { content = ''; }
+    return { name: f.name, mime: f.type || 'application/octet-stream', kind: f.type || 'file', content: content.slice(0, 20000) };
+  };
+  const next = await Promise.all(Array.from(list).slice(0, 10).map(read));
+  setAttachments((cur) => [...cur, ...next].slice(0, 10));
+  if (fileInputRef.current) fileInputRef.current.value = '';
+}
+
+function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       void send(input);
@@ -128,6 +142,10 @@ export default function CopilotPage() {
         {/* composer */}
         <div className="border-t border-stroke p-3">
           <div className="flex items-end gap-2 rounded-xl border border-stroke bg-abyss/70 p-2 focus-within:border-signal/50">
+            <button type="button" aria-label="Attach files" title="Attach files or other things" onClick={() => fileInputRef.current?.click()} className="mb-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-stroke bg-abyss/60 text-muted transition-colors hover:border-signal/40 hover:text-signal">
+              <Icon.Plus width={15} height={15} />
+            </button>
+            <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => void onFiles(e.target.files)} />
             <textarea
               value={input}
               onChange={(event) => setInput(event.target.value)}
@@ -137,11 +155,21 @@ export default function CopilotPage() {
               placeholder="Ask the copilot… (Ctrl/⌘ + Enter to send)"
               className="max-h-40 min-h-[2.5rem] flex-1 resize-none bg-transparent px-2 py-1.5 text-sm text-ink outline-none placeholder:text-faint"
             />
-            <Button variant="primary" size="sm" loading={sending} disabled={!input.trim()} onClick={() => void send(input)}>
+            <Button variant="primary" size="sm" loading={sending} disabled={!input.trim() && attachments.length === 0} onClick={() => void send(input)}>
               <Icon.Send width={14} height={14} /> Send
             </Button>
           </div>
-          <p className="mt-1.5 px-1 text-[10px] text-faint">
+          {attachments.length > 0 && (
+  <div className="mb-1 flex flex-wrap gap-1.5">
+    {attachments.map((a, i) => (
+      <span key={i} className="inline-flex items-center gap-1 rounded-lg border border-stroke bg-abyss/60 px-2 py-1 text-[11px] text-muted">
+        {a.name}
+        <button type="button" aria-label="Remove attachment" onClick={() => setAttachments((cur) => cur.filter((_, j) => j !== i))} className="text-faint hover:text-danger">x</button>
+      </span>
+    ))}
+  </div>
+)}
+<p className="mt-1.5 px-1 text-[10px] text-faint">
             Privileged tools (keys, budgets, policies) never execute directly — they create approval tickets.
           </p>
         </div>
