@@ -19,7 +19,7 @@ type Push = (t: { tone?: "info" | "success" | "warning" | "error"; title: string
 
 let state: CopilotState = { turns: [], sending: false, input: "" };
 let counter = 0;
-const SESSION_ID = `copilot-${(globalThis.crypto?.randomUUID?.() ?? Date.now().toString())}`;
+export const SESSION_ID = `copilot-${(globalThis.crypto?.randomUUID?.() ?? Date.now().toString())}`;
 const listeners = new Set<() => void>();
 
 function emit() { listeners.forEach((l) => l()); }

@@ -20,6 +20,7 @@ const NAV: NavItem[] = [
   { to: "/copilot", label: "AI Copilot", icon: Icon.Copilot },
   { to: "/approvals", label: "Approvals", icon: Icon.Approvals },
   { to: "/audit", label: "Audit Ledger", icon: Icon.Audit },
+  { to: "/history", label: "History", icon: Icon.Audit },
   { to: "/telemetry", label: "Telemetry", icon: Icon.Telemetry },
   { to: "/system", label: "System", icon: Icon.System },
 ];

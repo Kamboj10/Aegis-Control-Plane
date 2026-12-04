@@ -11,6 +11,7 @@ import ApprovalsPage from "./pages/Approvals";
 import AuditPage from "./pages/Audit";
 import TelemetryPage from "./pages/Telemetry";
 import SystemPage from "./pages/System";
+import HistoryPage from "./pages/History";
 
 function ProtectedRoutes() {
   const { session, loading } = useAuth();
@@ -36,6 +37,7 @@ function ProtectedRoutes() {
         <Route path="copilot" element={<CopilotPage />} />
         <Route path="approvals" element={<ApprovalsPage />} />
         <Route path="audit" element={<AuditPage />} />
+        <Route path="history" element={<HistoryPage />} />
         <Route path="telemetry" element={<TelemetryPage />} />
         <Route path="system" element={<SystemPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

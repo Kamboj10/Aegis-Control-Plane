@@ -194,6 +194,8 @@ export const api = {
 
   // ------------------------------------------------------------- copilot / HITL
   copilotTools: () => apiFetch<ToolInfo[]>("/api/copilot/tools"),
+  copilotHistory: (sessionId?: string) =>
+    apiFetch<Array<{ role: string; content: string }>>("/api/copilot/history" + qs({ session_id: sessionId ?? null })),
   copilotChat: (message: string, context?: Record<string, unknown>) =>
     apiFetch<CopilotResponse>("/api/copilot/chat", {
       method: "POST",

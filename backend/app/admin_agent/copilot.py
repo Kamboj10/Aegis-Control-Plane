@@ -355,7 +355,7 @@ async def _answer_direct(app_state, ordered, user_prompt, settings, cloud, ollam
             'model': model,
             'messages': [
                 {'role': 'system', 'content': 'You are a helpful assistant. Answer concisely and accurately. If you are not sure, say so. Do not claim to use tools you do not have. Current UTC time (now): ' + utcnow().replace(microsecond=0).isoformat() + 'Z'},
-                {'role': 'user', 'content': user_prompt},
+                {'role': 'user', 'content': request},
             ],
             'temperature': 0.2,
             'max_tokens': 700,
@@ -647,5 +647,6 @@ class CopilotService:
             results.append(result)
 
         return results, tickets
+
 
 
