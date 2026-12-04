@@ -290,6 +290,16 @@ def _request_text(user_prompt: str) -> str:
     return user_prompt
 
 
+def _force_provider(text: str) -> str | None:
+    """Explicit provider override from the user message."""
+    t = (text or '').lower()
+    if any(k in t for k in ('cloud/', 'openai/', 'go with cloud', 'use cloud', 'use the cloud', 'use cloud model', 'with cloud', 'force cloud', 'cloud model', 'via cloud')):
+        return 'cloud'
+    if any(k in t for k in ('local/', 'ollama/', 'go with local', 'use local', 'use the local', 'use local model', 'with local', 'force local', 'local model', 'local ollama', 'keep it local', 'on my machine', 'offline')):
+        return 'local'
+    return None
+
+
 def okf_needs_cloud(user_prompt: str) -> bool:
     """OKF (oracle/knowledge fallback) gate.
 
@@ -301,6 +311,11 @@ def okf_needs_cloud(user_prompt: str) -> bool:
     """
     text = (user_prompt or '').lower()
     if not text.strip():
+        return False
+    # explicit user instruction wins
+    if _force_provider(text) == 'cloud':
+        return True
+    if _force_provider(text) == 'local':
         return False
     needs_latest = [
         "latest", "current", "today", "now", "recent", "news", "as of",

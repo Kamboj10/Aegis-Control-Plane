@@ -64,8 +64,6 @@ export default function CopilotPage() {
     try {
       if (isPdf || isText) {
         const ex = await api.extractFile(f);
-        const block = `\n\n--- BEGIN ATTACHED DOCUMENT: ${name} ---\n${ex.extracted_text}\n--- END ATTACHED DOCUMENT ---\n`;
-        setInput((copilotStore.getState().input || "") + block);
         const tag = isPdf ? `${name} • ${ex.page_count} pages • Local Model Assigned` : `${name} • Local Model Assigned`;
         setAttachments((cur) => [...cur, { name: tag, kind: "document", mime: f.type || (isPdf ? "application/pdf" : "text/plain"), content: ex.extracted_text.slice(0, 20000) }].slice(0, 10));
       } else {
