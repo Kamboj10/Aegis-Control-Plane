@@ -22,3 +22,6 @@ __all__ = [
     "request_fingerprint",
     "select_policy",
 ]
+
+from app.router.classifier import ClassifiedInput, InputClassifier, Task, input_classifier
+

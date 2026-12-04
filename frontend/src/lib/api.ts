@@ -193,6 +193,19 @@ export const api = {
   telemetryProviders: () => apiFetch<import("./types").ProviderStatus[]>("/api/telemetry/providers"),
 
   // ------------------------------------------------------------- copilot / HITL
+  // multipart file -> /api/files/extract (local PDF/txt/md/csv/json text extraction)
+  extractFile: async (file: File): Promise<{ filename: string; page_count: number; char_count: number; extracted_text: string; truncated: boolean; model_hint?: string; provider?: string; model?: string }> => {
+    const form = new FormData();
+    form.append("file", file);
+    const token = getToken();
+    const res = await fetch("/api/files/extract", {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: form,
+    });
+    if (!res.ok) { const t = await res.text(); throw new ApiError(res.status, t); }
+    return res.json();
+  },
   copilotTools: () => apiFetch<ToolInfo[]>("/api/copilot/tools"),
   copilotHistory: (sessionId?: string) =>
     apiFetch<Array<{ role: string; content: string }>>("/api/copilot/history" + qs({ session_id: sessionId ?? null })),

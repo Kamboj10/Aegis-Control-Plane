@@ -18,6 +18,7 @@ from sqlalchemy import func, select
 
 from app.api.audit import router as audit_router
 from app.api.copilot import router as copilot_router
+from app.api.files import router as files_router
 from app.api.dashboard import router as dashboard_router
 from app.api.hitl import router as hitl_router
 from app.api.keys import router as keys_router
@@ -282,6 +283,7 @@ def create_app() -> FastAPI:
         telemetry_router,
         copilot_router,
         hitl_router,
+        files_router,
     ):
         app.include_router(router)
 
@@ -316,5 +318,6 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
 
 

@@ -56,13 +56,27 @@ export default function CopilotPage() {
 
   async function onFiles(list: FileList | null) {
   if (!list || list.length === 0) return;
-  const read = async (f: File): Promise<CopilotAttachment> => {
-    let content = '';
-    try { content = await f.text(); } catch { content = ''; }
-    return { name: f.name, mime: f.type || 'application/octet-stream', kind: f.type || 'file', content: content.slice(0, 20000) };
-  };
-  const next = await Promise.all(Array.from(list).slice(0, 10).map(read));
-  setAttachments((cur) => [...cur, ...next].slice(0, 10));
+  const arr = Array.from(list).slice(0, 10);
+  for (const f of arr) {
+    const name = f.name;
+    const isPdf = f.type === "application/pdf" || name.toLowerCase().endsWith(".pdf");
+    const isText = /\.(txt|md|csv|json)$/i.test(name);
+    try {
+      if (isPdf || isText) {
+        const ex = await api.extractFile(f);
+        const block = `\n\n--- BEGIN ATTACHED DOCUMENT: ${name} ---\n${ex.extracted_text}\n--- END ATTACHED DOCUMENT ---\n`;
+        setInput((copilotStore.getState().input || "") + block);
+        const tag = isPdf ? `${name} • ${ex.page_count} pages • Local Model Assigned` : `${name} • Local Model Assigned`;
+        setAttachments((cur) => [...cur, { name: tag, kind: "document", mime: f.type || (isPdf ? "application/pdf" : "text/plain"), content: ex.extracted_text.slice(0, 20000) }].slice(0, 10));
+      } else {
+        let content = "";
+        try { content = await f.text(); } catch { content = ""; }
+        setAttachments((cur) => [...cur, { name, mime: f.type || "application/octet-stream", kind: f.type || "file", content: content.slice(0, 20000) }].slice(0, 10));
+      }
+    } catch {
+      setAttachments((cur) => [...cur, { name: name + " (extract failed)", kind: "file", mime: f.type || "", content: "" }].slice(0, 10));
+    }
+  }
   if (fileInputRef.current) fileInputRef.current.value = '';
 }
 
@@ -145,7 +159,7 @@ function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
             <button type="button" aria-label="Attach files" title="Attach files or other things" onClick={() => fileInputRef.current?.click()} className="mb-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-stroke bg-abyss/60 text-muted transition-colors hover:border-signal/40 hover:text-signal">
               <Icon.Plus width={15} height={15} />
             </button>
-            <input ref={fileInputRef} type="file" multiple className="hidden" onChange={(e) => void onFiles(e.target.files)} />
+            <input ref={fileInputRef} type="file" multiple accept=".pdf,.txt,.md,.csv,.json,image/*,application/pdf,text/*" className="hidden" onChange={(e) => void onFiles(e.target.files)} />
             <textarea
               value={input}
               onChange={(event) => setInput(event.target.value)}
