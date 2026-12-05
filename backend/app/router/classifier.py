@@ -164,7 +164,8 @@ class InputClassifier:
 
     def _has_pii(self, raw: str) -> bool:
         try:
-            return _pii.redact(raw) != raw
+            report = _pii.inspect(raw)
+            return bool(report.findings or report.counts or report.redacted_text != raw)
         except Exception:
             return bool(re.search(r"(sk-|api[_-]?key|password|secret|ssn|\b\d{3}-\d{2}-\d{4}\b)", raw, re.I))
 
