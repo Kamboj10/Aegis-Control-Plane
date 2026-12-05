@@ -29,6 +29,7 @@ from app.admin_agent.tools import (
 from app.config import get_settings
 from app.database import utcnow
 from app.errors import ProviderError
+from app.router.classifier import input_classifier
 from app.models import KnowledgeEntry, TenantKey
 from app.registry.sync import knowledge_as_prompt
 from app.schemas.internal import (
@@ -438,7 +439,16 @@ async def _ask_llm(
 
     # Cloud-first when available (stronger + faster than a tiny local model);
     # always keep local as a fallback.
-    needs_cloud = okf_needs_cloud(_request_text(user_prompt))
+    _req_text = _request_text(user_prompt)
+    _forced = _force_provider(_req_text)
+    _clf = input_classifier.classify(text=_req_text)
+    # explicit provider instruction wins; then local-first for document_qa / PII; then OKF
+    if _forced == 'cloud' or _clf.has_cloud_override:
+        needs_cloud = True
+    elif _forced == 'local' or _clf.has_local_override or _clf.force_local:
+        needs_cloud = False
+    else:
+        needs_cloud = okf_needs_cloud(_req_text)
     if cloud_healthy:
         ordered = ["cloud", "local"] if needs_cloud else ["local", "cloud"]
     else:
