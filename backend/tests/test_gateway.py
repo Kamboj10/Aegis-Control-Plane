@@ -69,17 +69,15 @@ def test_chat_routes_cloud_and_reports_cost(client) -> None:
 
 
 # ------------------------------------------------------------------- fallbacks
-def test_chat_falls_back_to_cloud_when_local_provider_fails(client) -> None:
+def test_local_only_does_not_fall_back_to_cloud_when_local_provider_fails(client) -> None:
     set_health(local=True, cloud=True)
     fake_ollama.fail_chat = True
     _, key = create_tenant(client)
 
     response = _chat(client, key, model="local/llama3.1")
 
-    assert response.status_code == 200, response.text
-    assert response.json()["choices"][0]["message"]["content"] == "cloud answer"
-    assert response.headers["x-aegis-provider"] == "cloud"
-    assert response.headers["x-aegis-degraded"] == "true"
+    assert response.status_code == 502, response.text
+    assert response.json()["error"]["code"] == "upstream_error"
 
 
 def test_chat_falls_back_to_local_when_cloud_provider_fails(client) -> None:
@@ -145,7 +143,7 @@ def test_streaming_chat_emits_sse_frames_and_finalizes_audit(client) -> None:
     assert streamed and streamed[0]["status"] == "success"
 
 
-def test_streaming_falls_back_to_cloud_when_local_stream_fails(client) -> None:
+def test_local_only_streaming_does_not_fall_back_to_cloud_when_local_stream_fails(client) -> None:
     set_health(local=True, cloud=True)
     fake_ollama.fail_stream = True
     _, key = create_tenant(client)
@@ -160,12 +158,7 @@ def test_streaming_falls_back_to_cloud_when_local_stream_fails(client) -> None:
         },
         headers=auth(key),
     ) as response:
-        assert response.status_code == 200
-        assert response.headers["x-aegis-provider"] == "cloud"
-        body = "".join(response.iter_text())
-
-    assert "Cloud" in body
-    assert "[DONE]" in body
+        assert response.status_code == 502
 
 
 # --------------------------------------------------------------------- models
@@ -342,3 +335,5 @@ def test_gateway_accepts_arbitrary_model_names_without_crashing(client, bad_mode
     # Unknown names fall back to the local default model.
     assert response.status_code == 200
     assert response.headers["x-aegis-provider"] == "local"
+
+

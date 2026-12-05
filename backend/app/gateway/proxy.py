@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.database import AsyncSessionLocal, get_session
+from app.database import AsyncSessionLocal, get_session, utcnow
 from app.errors import ProviderError
 from app.gateway.providers import (
     new_completion_id,
@@ -121,10 +121,6 @@ async def _routing_environment(session: AsyncSession, request: Request) -> tuple
     ).all()
     local_models = {row.name for row in model_rows if row.provider == "local"}
     cloud_models = {row.name for row in model_rows if row.provider == "cloud"}
-    if cfg.ollama_default_model:
-        local_models.add(cfg.ollama_default_model)
-    if cfg.cloud_enabled and cfg.cloud_default_model:
-        cloud_models.add(cfg.cloud_default_model)
 
     policies = list(
         (await session.scalars(select(RoutingPolicy).where(RoutingPolicy.is_active.is_(True)))).all()
@@ -139,6 +135,37 @@ async def _routing_environment(session: AsyncSession, request: Request) -> tuple
         default_cloud_model=cfg.cloud_default_model,
     )
     return env, policies
+
+
+def _flatten_message_text(messages: list[Any]) -> str:
+    """Flatten OpenAI message content (including multimodal text parts) for routing."""
+    chunks: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if isinstance(content, str):
+            chunks.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+    return "\n".join(chunks)
+
+
+def _cloud_within_daily_budget(tenant: TenantKey, estimated_cost_usd: float = 0.0) -> bool:
+    """Whether cloud is allowed by the daily FinOps budget before routing."""
+    cap = tenant.daily_budget_usd
+    if cap is None:
+        return True
+    spent = float(tenant.spent_usd or 0.0)
+    reset_at = tenant.spend_reset_at
+    if reset_at is not None and reset_at.date() < utcnow().date():
+        spent = 0.0
+    cap_value = float(cap)
+    if cap_value <= 0.0:
+        return False
+    return spent < cap_value and spent + max(0.0, float(estimated_cost_usd or 0.0)) <= cap_value + 1e-9
 
 
 def _success_headers(
@@ -159,6 +186,7 @@ def _success_headers(
         "X-Aegis-Risk-Score": f"{context.risk_score:.2f}",
         "X-Aegis-Cost-USD": f"{cost_usd:.8f}",
         "X-Aegis-Policy": _header_safe(context.route.policy_name or "default"),
+        "X-Aegis-Route-Reason": _header_safe(context.route.route_reason or context.route.reason),
         "X-RateLimit-Limit": str(context.tenant.rpm_limit),
         "X-RateLimit-Remaining": str(max(0, remaining_rpm)),
     }
@@ -235,7 +263,47 @@ async def _prepare(
 
     env, policies = await _routing_environment(session, request)
     hybrid = HybridRouter(cfg.ollama_default_model, cfg.cloud_default_model)
-    route = hybrid.choose(payload.model, policies, env)
+    prompt_text = _flatten_message_text(redacted_messages)
+    requested_model = (payload.model or "").strip()
+    requested_lower = requested_model.lower()
+    explicit_cloud = requested_lower.startswith("cloud/") or requested_lower.startswith("openai/")
+    cloud_within_budget = _cloud_within_daily_budget(request.state.tenant)
+
+    route = hybrid.choose(
+        payload.model,
+        policies,
+        env,
+        prompt=prompt_text,
+        pii_findings=pii.findings,
+        pii_counts=pii.counts,
+        cloud_within_budget=cloud_within_budget,
+        prompt_tokens=prompt_estimate,
+    )
+
+    # Conservative cloud estimate can still exceed daily budget. For hybrid
+    # routes, re-evaluate once with cloud disabled and stay local. Explicit
+    # cloud/ overrides remain cloud and are checked by FinOps quota below.
+    estimated_cost = (
+        (prompt_estimate / 1_000_000) * route.input_price_per_million
+        + (max_output / 1_000_000) * route.output_price_per_million
+    )
+    if (
+        route.provider == "cloud"
+        and not explicit_cloud
+        and not _cloud_within_daily_budget(request.state.tenant, estimated_cost)
+    ):
+        route = hybrid.choose(
+            payload.model,
+            policies,
+            env,
+            prompt=prompt_text,
+            pii_findings=pii.findings,
+            pii_counts=pii.counts,
+            cloud_within_budget=False,
+            prompt_tokens=prompt_estimate,
+        )
+        route.require_approval = False
+        estimated_cost = 0.0
 
     fingerprint = request_fingerprint(payload.messages, route.model)
     decision = circuit_breaker.check(request.state.tenant.id, fingerprint)
@@ -252,10 +320,6 @@ async def _prepare(
             retry_after=decision.retry_after_seconds or 30,
         )
 
-    estimated_cost = (
-        (prompt_estimate / 1_000_000) * route.input_price_per_million
-        + (max_output / 1_000_000) * route.output_price_per_million
-    )
     quota = await quota_manager.check(session, request.state.tenant, estimated_cost_usd=estimated_cost)
     if not quota.allowed:
         raise GatewayRejection(
@@ -270,7 +334,7 @@ async def _prepare(
             retry_after=quota.retry_after_seconds or 30,
         )
 
-    if route.require_approval:
+    if route.provider == "cloud" and route.require_approval:
         raise GatewayRejection(
             403,
             f"Routing policy '{route.policy_name}' requires human approval before cloud execution.",
@@ -891,4 +955,9 @@ async def embeddings(
         remaining_budget=tenant.budget_remaining,
     )
     return JSONResponse(content=response, headers=headers)
+
+
+
+
+
 

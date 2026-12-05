@@ -242,14 +242,13 @@ def test_router_honours_explicit_local_prefix() -> None:
     assert decision.provider == "local"
     assert decision.model == "llama3.1:latest"
     assert decision.strategy == "explicit"
-    assert decision.fallback_provider == "cloud"
+    assert decision.fallback_provider is None
 
 
-def test_router_fails_local_prefix_over_to_cloud_when_ollama_down() -> None:
+def test_router_local_prefix_stays_local_when_ollama_down() -> None:
     decision = make_router().choose("local/llama3.1", [], UNHEALTHY_LOCAL)
-    assert decision.provider == "cloud"
+    assert decision.provider == "local"
     assert decision.degraded is True
-    assert "failed over to cloud" in decision.reason
 
 
 def test_router_honours_explicit_cloud_prefix_and_prices() -> None:
@@ -260,11 +259,11 @@ def test_router_honours_explicit_cloud_prefix_and_prices() -> None:
     assert decision.fallback_provider == "local"
 
 
-def test_router_falls_cloud_prefix_back_to_local_when_cloud_disabled() -> None:
+def test_router_explicit_cloud_prefix_stays_cloud_and_can_fallback_at_dispatch() -> None:
     decision = make_router().choose("cloud/gpt-4o-mini", [], NO_CLOUD)
-    assert decision.provider == "local"
+    assert decision.provider == "cloud"
     assert decision.degraded is True
-    assert "failed back to local" in decision.reason
+    assert decision.fallback_provider == "local"
 
 
 def test_router_local_policy_forces_ollama() -> None:
@@ -322,7 +321,7 @@ def test_router_auto_local_first_and_unknown_model_fallback() -> None:
 
     unknown = router.choose("mystery-model", [], ENV)
     assert unknown.provider == "local"
-    assert unknown.model == "llama3.1"
+    assert unknown.model == "llama3.1:latest"
     assert "Unknown model" in unknown.reason
 
     failed_over = router.choose("llama3.1", [], UNHEALTHY_LOCAL)
@@ -355,4 +354,5 @@ def test_route_decision_serializes_metadata() -> None:
     payload = decision.as_dict()
     assert payload["provider"] == "local"
     assert payload["strategy"] == "explicit"
-    assert payload["fallback_provider"] == "cloud"
+    assert payload["fallback_provider"] is None
+

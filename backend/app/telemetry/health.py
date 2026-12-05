@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterable
 
 from app.config import get_settings
+from app.router.hybrid import DEFAULT_LOCAL_MODEL, resolve_local_model
 from app.telemetry.cloud import CloudClient
 from app.telemetry.ollama import OllamaClient
 
@@ -21,13 +22,27 @@ class ProviderState:
     latency_ms: float | None = None
     checked_at: float = 0.0
     model_count: int = 0
+    local_models: tuple[str, ...] = ()
+    resolved_default_model: str | None = None
+
+
+async def _list_local_model_names(ollama: OllamaClient, timeout: float) -> list[str]:
+    try:
+        models = await ollama.list_models(timeout=timeout)
+    except Exception:
+        return []
+    names: list[str] = []
+    for model in models:
+        if not isinstance(model, dict):
+            continue
+        name = model.get("name") or model.get("model")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return sorted(set(names))
 
 
 async def _count_local_models(ollama: OllamaClient, timeout: float) -> int:
-    try:
-        return len(await ollama.list_models(timeout=timeout))
-    except Exception:
-        return 0
+    return len(await _list_local_model_names(ollama, timeout))
 
 
 async def _count_cloud_models(cloud: CloudClient, timeout: float) -> int:
@@ -76,15 +91,28 @@ class ProviderHealthMonitor:
             cloud.health(timeout=timeout),
             return_exceptions=True,
         )
-        local_count, cloud_count = await asyncio.gather(
-            _count_local_models(ollama, timeout),
+        local_names, cloud_count = await asyncio.gather(
+            _list_local_model_names(ollama, timeout),
             _count_cloud_models(cloud, timeout),
         )
+        local_names = sorted(set(local_names))
         now = time.monotonic()
+        resolved_local = self.resolve_local_default(
+            cfg.ollama_default_model,
+            catalog_models=local_names,
+        )
 
         if isinstance(local_result, BaseException):
             self.local = ProviderState(
-                "local", True, False, f"error: {type(local_result).__name__}", None, now, local_count
+                "local",
+                True,
+                False,
+                f"error: {type(local_result).__name__}",
+                None,
+                now,
+                len(local_names),
+                tuple(local_names),
+                resolved_local,
             )
         else:
             self.local = ProviderState(
@@ -94,7 +122,9 @@ class ProviderHealthMonitor:
                 detail=str(local_result.get("detail") or ""),
                 latency_ms=local_result.get("latency_ms"),
                 checked_at=now,
-                model_count=local_count,
+                model_count=len(local_names),
+                local_models=tuple(local_names),
+                resolved_default_model=resolved_local,
             )
 
         if isinstance(cloud_result, BaseException):
@@ -111,6 +141,34 @@ class ProviderHealthMonitor:
                 checked_at=now,
                 model_count=cloud_count,
             )
+
+    def resolve_local_default(
+        self,
+        configured_default: str | None = None,
+        *,
+        catalog_models: Iterable[str] | None = None,
+    ) -> str:
+        """Resolve a configured local model against active local catalog names.
+
+        ``catalog_models`` should contain active ``model_catalog`` rows with
+        provider='local'. If omitted, models discovered from Ollama are used.
+        """
+        configured = configured_default or DEFAULT_LOCAL_MODEL
+        models = list(catalog_models) if catalog_models is not None else list(self.local.local_models)
+        return resolve_local_model(configured, models, configured)
+
+    # Friendly aliases for callers/UI.
+    def resolved_local_default_model(
+        self,
+        configured_default: str | None = None,
+        *,
+        catalog_models: Iterable[str] | None = None,
+    ) -> str:
+        return self.resolve_local_default(configured_default, catalog_models=catalog_models)
+
+    @property
+    def local_default_model(self) -> str:
+        return self.local.resolved_default_model or self.resolve_local_default(DEFAULT_LOCAL_MODEL)
 
     @property
     def local_healthy(self) -> bool:
@@ -129,6 +187,8 @@ class ProviderHealthMonitor:
                 "detail": self.local.detail,
                 "latency_ms": self.local.latency_ms,
                 "model_count": self.local.model_count,
+                "local_models": list(self.local.local_models),
+                "resolved_default_model": self.local.resolved_default_model or self.local_default_model,
             },
             "cloud": {
                 "name": "cloud",

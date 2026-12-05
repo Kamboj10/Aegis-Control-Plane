@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +16,17 @@ from app.security import require_admin, require_role
 from app.services import write_audit
 
 router = APIRouter(prefix="/api/policies", tags=["Routing Policies"])
+
+PolicyMode = Literal["local_only", "hybrid_auto", "cloud_preferred"]
+_MODE_STRATEGY = {
+    "local_only": "local",
+    "hybrid_auto": "auto",
+    "cloud_preferred": "cloud",
+}
+
+
+class PolicyModeRequest(BaseModel):
+    mode: PolicyMode
 
 
 async def _get_or_404(session: AsyncSession, policy_id: str) -> RoutingPolicy:
@@ -72,6 +86,49 @@ async def create_policy(
             "match_pattern": policy.match_pattern,
             "strategy": policy.strategy,
         },
+    )
+    await session.commit()
+    return PolicyOut.model_validate(policy)
+
+
+@router.post("/mode", response_model=PolicyOut)
+async def set_policy_mode(
+    payload: PolicyModeRequest,
+    request: Request,
+    actor: TenantKey = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> PolicyOut:
+    """Switch the active default local-first policy in one operation."""
+    mode = payload.mode
+    strategy = _MODE_STRATEGY[mode]
+
+    policy = await session.scalar(select(RoutingPolicy).where(RoutingPolicy.name == "local-first"))
+    if policy is None:
+        policy = RoutingPolicy(
+            name="local-first",
+            description="Default local-first hybrid routing policy.",
+            priority=100,
+            match_pattern="*",
+            strategy=strategy,
+            require_approval=False,
+            is_active=True,
+        )
+        session.add(policy)
+    else:
+        policy.strategy = strategy
+        policy.is_active = True
+        policy.updated_at = utcnow()
+        session.add(policy)
+
+    await session.flush()
+    await write_audit(
+        session,
+        action="policies.mode_set",
+        tenant_key_id=actor.id,
+        tenant_name=actor.name,
+        resource=policy.id,
+        request=request,
+        detail={"mode": mode, "strategy": strategy, "name": policy.name},
     )
     await session.commit()
     return PolicyOut.model_validate(policy)
@@ -152,7 +209,7 @@ async def delete_policy(
         tenant_name=actor.name,
         resource=policy.id,
         request=request,
-        detail={"name": policy.name, "soft_delete": True},
+        detail={"soft_delete": True},
     )
     await session.commit()
     return MessageResponse(ok=True, message=f"Policy '{policy.name}' deactivated.")

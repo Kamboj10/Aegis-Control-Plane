@@ -13,7 +13,7 @@ from app.errors import ProviderError
 
 
 class OllamaClient:
-    def __init__(self, base_url: str, timeout_seconds: float = 180.0, default_model: str = "llama3.1") -> None:
+    def __init__(self, base_url: str, timeout_seconds: float = 180.0, default_model: str = "gemma3:1b") -> None:
         self.base_url = base_url.rstrip("/")
         self.default_model = default_model
         self.timeout_seconds = timeout_seconds
@@ -177,3 +177,4 @@ def _safe_detail(response: httpx.Response) -> str:
         return str(payload)[:300]
     except ValueError:
         return response.text[:300]
+

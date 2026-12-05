@@ -43,7 +43,7 @@ ADMIN_BOOTSTRAP_KEY=$admin
 DATABASE_URL=sqlite+aiosqlite:///./aegis.db
 CORS_ORIGINS=http://localhost:8000,http://localhost:5173,http://127.0.0.1:8000
 OLLAMA_BASE_URL=http://127.0.0.1:11434
-OLLAMA_DEFAULT_MODEL=llama3.1
+OLLAMA_DEFAULT_MODEL=gemma3:1b
 CLOUD_API_KEY=
 REGISTRY_SYNC_ON_STARTUP=true
 LOG_LEVEL=INFO
@@ -92,3 +92,4 @@ if (-not (Test-Path $distIndex)) {
 Write-Host 'Starting Aegis-CP -> http://localhost:8000' -ForegroundColor Green
 Write-Host '  sign in with ADMIN_BOOTSTRAP_KEY from backend\.env' -ForegroundColor DarkGray
 & $py -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --app-dir $backend
+

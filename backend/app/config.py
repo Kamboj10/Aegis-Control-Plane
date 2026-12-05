@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     # ----------------------------------------------------------------- local
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_timeout_seconds: float = 180.0
-    ollama_default_model: str = "llama3.1"
+    ollama_default_model: str = "gemma3:1b"
     ollama_health_interval_seconds: int = 30
 
     # ----------------------------------------------------------------- cloud
@@ -182,3 +182,4 @@ def get_settings() -> Settings:
 def reset_settings_cache() -> None:
     """Test helper: force re-reading of environment variables."""
     get_settings.cache_clear()
+
