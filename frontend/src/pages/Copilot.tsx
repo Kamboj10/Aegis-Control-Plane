@@ -8,6 +8,7 @@ import { Badge, riskTone, statusTone } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Panel, PanelHead } from "../components/Panel";
 import { Icon } from "../components/icons";
+import { InfoButton } from "../components/InfoButton";
 import { useToast } from "../components/Toast";
 
 
@@ -157,6 +158,11 @@ function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
             <button type="button" aria-label="Attach files" title="Attach files or other things" onClick={() => fileInputRef.current?.click()} className="mb-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-stroke bg-abyss/60 text-muted transition-colors hover:border-signal/40 hover:text-signal">
               <Icon.Plus width={15} height={15} />
             </button>
+            <InfoButton
+              className="mb-1.5"
+              label="Attach files info"
+              description="Attach files or other things. PDFs and text files are extracted locally; up to 10 attachments can be added."
+            />
             <input ref={fileInputRef} type="file" multiple accept=".pdf,.txt,.md,.csv,.json,image/*,application/pdf,text/*" className="hidden" onChange={(e) => void onFiles(e.target.files)} />
             <textarea
               value={input}
